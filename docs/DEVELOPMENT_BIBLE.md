@@ -439,12 +439,20 @@ An IOMMU translates device-initiated DMA addresses through page tables, providin
 | Detection                     | Parse ACPI DMAR table (Intel VT-d) or IVRS table (AMD-Vi). If neither is present, IOMMU is unavailable.                                                                |
 | Enablement                    | Enable translation by programming the IOMMU hardware registers. Must happen before any device performs DMA.                                                            |
 | DMA remapping                 | Every device gets a restricted DMA address space. Only pages explicitly mapped by the kernel are accessible to that device.                                            |
-| Identity mapping (early boot) | During early init before the full IOMMU driver is up, use a 1:1 identity map so UEFI-started devices continue working. Replace with restricted maps as drivers attach. |
+| Identity mapping (early boot) | Use identity mappings only for the UEFI-to-kernel transition. Remove RAM identity mappings after the kernel's direct map and higher-half alias are active; retain explicit MMIO mappings as needed. |
 | Interrupt remapping           | IOMMU can remap MSI/MSI-X interrupts too — prevents devices from forging interrupt vectors. Enable this.                                                               |
 | Fault logging                 | IOMMU faults (device tried to access unmapped address) must be logged with the BDF of the offending device, the faulting address, and access type.                     |
 | Passthrough mode              | For debugging or performance-critical paths, allow per-device passthrough (no translation) — but never as the default.                                                 |
 
 **Why this is non-negotiable:** DMA attacks are a real threat (Thunderbolt/PCIe, compromised firmware, malicious peripherals). Any OS claiming security must enforce DMA isolation.
+
+**Bring-up status:** The kernel discovers Intel VT-d in QEMU and initializes
+strict second-level translation with a one-page per-device map/unmap smoke
+test. It also discovers both AMD-Vi IVHD descriptors, coalesces matching
+type 0x10/0x11 records, and passes the same one-page map/unmap smoke test under
+QEMU. PCI bus mastering remains off unless the device has a live, translated
+DMA mapping. Unsupported reserved-memory or device-entry variants fail closed;
+interrupt remapping remains deferred.
 
 #### 5.4.2 APIC Architecture (APIC / x2APIC / IOAPIC)
 
@@ -1734,6 +1742,29 @@ reference and optional later validation path rather than the default boot framew
 
 **Exit criteria:** Kernel boots, handles exceptions, allocates memory, prints text to screen and serial.
 
+The current bring-up implements the kernel-owned GDT/TSS, fatal handlers for
+CPU exception vectors 0–31, a dedicated double-fault IST stack, and COM1/debugcon
+output. It also installs 4-level page tables with a RAM direct map and a
+higher-half kernel alias, rebases PMM and descriptor-table pointers, and removes
+RAM identity mappings while retaining an explicit framebuffer MMIO mapping.
+Kernel text is RX, rodata is R/NX, and data/BSS/direct RAM are RW/NX; CPUs
+without NX fail closed with an unsupported-feature diagnostic. The kernel
+smoke-tests 4 KiB map/unmap, W^X faults, and exception handling after the switch.
+The UEFI loader passes the ACPI RSDP in BootInfo revision 2; the kernel validates
+ACPI checksums and parses MADT, masks the 8259 PIC and unrelated IOAPIC inputs,
+routes COM1 IRQ4, and enables a calibrated 100 Hz LAPIC/x2APIC timer. Other
+device IRQs, IPIs, stack guard pages, and interrupt-driven I/O remain outstanding.
+The PMM supports aligned contiguous page runs, and a PMM-backed buddy heap now
+uses lazily allocated 1 MiB arenas, capped at 64 arenas, with boot-time split,
+coalesce, and growth checks. Empty extra arenas return to the PMM, and the COM1
+monitor reports heap statistics. Allocator synchronization is not implemented.
+The kernel clears and verifies PCI Bus Master Enable across ACPI MCFG buses.
+VT-d and AMD-Vi strict per-device translation pass QEMU map/unmap tests, and
+xHCI BME is enabled only after its rings and contexts are mapped. The QEMU HID
+boot keyboard is enumerated and configured; report polling is connected to the
+monitor, but live key reports remain unverified. Interrupt remapping is
+deferred. The monitor is transitional, not the planned user-mode shell.
+
 ---
 
 ### 17.4 Phase 3: Core Kernel Services
@@ -2137,7 +2168,7 @@ All significant architecture decisions are recorded in `/docs/decisions/` using 
 
 | Document                      | Location                   | Purpose                         |
 | ----------------------------- | -------------------------- | ------------------------------- |
-| Copilot Instructions          | `/copilot-instructions.md` | AI assistant behavioral rules   |
+| LLM Instructions              | `/LLM-instructions.md`     | AI assistant working guidance   |
 | Architecture Decision Records | `/docs/decisions/`         | Individual design decisions     |
 | Changelog                     | `/CHANGELOG.md`            | Version history and release log |
 | Issues Log                    | `/docs/ISSUES.md`          | Issue tracking and status       |

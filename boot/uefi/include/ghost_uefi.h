@@ -69,6 +69,11 @@ typedef struct {
     UINT8 data4[8];
 } EFI_GUID;
 
+typedef struct {
+    EFI_GUID vendor_guid;
+    VOID *vendor_table;
+} EFI_CONFIGURATION_TABLE;
+
 typedef enum {
     EfiReservedMemoryType,
     EfiLoaderCode,
@@ -327,5 +332,5 @@ struct EFI_SYSTEM_TABLE {
     EFI_RUNTIME_SERVICES *runtime_services;
     EFI_BOOT_SERVICES *boot_services;
     UINTN number_of_table_entries;
-    VOID *configuration_table;
+    EFI_CONFIGURATION_TABLE *configuration_table;
 };

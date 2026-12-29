@@ -35,6 +35,20 @@ static EFI_GUID g_simple_file_system_protocol_guid = {
     {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}
 };
 
+static EFI_GUID g_acpi_10_configuration_table_guid = {
+    0xEB9D2D30,
+    0x2D88,
+    0x11D3,
+    {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}
+};
+
+static EFI_GUID g_acpi_20_configuration_table_guid = {
+    0x8868E871,
+    0xE4F1,
+    0x11D3,
+    {0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81}
+};
+
 static GhostBootInfo_t s_boot_info;
 static VOID *s_memory_map_buffer;
 static UINTN s_memory_map_buffer_size;
@@ -49,6 +63,25 @@ static UINTN align_up(UINTN value, UINTN alignment)
 static UINTN size_bytes_to_page_count(UINTN size_bytes)
 {
     return align_up(size_bytes, (UINTN)GHOST_PAGE_SIZE) / (UINTN)GHOST_PAGE_SIZE;
+}
+
+static UINT8 guid_matches(const EFI_GUID *left, const EFI_GUID *right)
+{
+    UINTN index;
+
+    if (left->data1 != right->data1 ||
+        left->data2 != right->data2 ||
+        left->data3 != right->data3) {
+        return 0U;
+    }
+
+    for (index = 0; index < sizeof(left->data4); ++index) {
+        if (left->data4[index] != right->data4[index]) {
+            return 0U;
+        }
+    }
+
+    return 1U;
 }
 
 static EFI_STATUS allocate_loader_pages(
@@ -212,6 +245,79 @@ static VOID initialize_boot_info(VOID)
     s_memory_map_buffer_size = 0;
 }
 
+static EFI_STATUS capture_acpi_rsdp(EFI_SYSTEM_TABLE *system_table, GhostBootInfo_t *boot_info)
+{
+    char line_buffer[128];
+    EFI_CONFIGURATION_TABLE *configuration_table;
+    VOID *acpi_10_rsdp;
+    VOID *acpi_20_rsdp;
+    VOID *selected_rsdp;
+    UINTN index;
+    UINTN line_length;
+
+    if (system_table == (VOID *)0 || boot_info == (VOID *)0) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    configuration_table = system_table->configuration_table;
+    acpi_10_rsdp = (VOID *)0;
+    acpi_20_rsdp = (VOID *)0;
+
+    if (configuration_table == (VOID *)0) {
+        ghost_output_log_line(system_table, "acpi configuration_table_unavailable\r\n");
+        return EFI_NOT_FOUND;
+    }
+
+    for (index = 0; index < system_table->number_of_table_entries; ++index) {
+        if (guid_matches(
+                &configuration_table[index].vendor_guid,
+                &g_acpi_20_configuration_table_guid)) {
+            acpi_20_rsdp = configuration_table[index].vendor_table;
+        }
+        else if (guid_matches(
+                     &configuration_table[index].vendor_guid,
+                     &g_acpi_10_configuration_table_guid)) {
+            acpi_10_rsdp = configuration_table[index].vendor_table;
+        }
+    }
+
+    selected_rsdp = (VOID *)0;
+
+    if (acpi_20_rsdp != (VOID *)0 &&
+        ghost_buffer_starts_with_ascii((const UINT8 *)acpi_20_rsdp, 20U, "RSD PTR ")) {
+        selected_rsdp = acpi_20_rsdp;
+    }
+
+    if (selected_rsdp == (VOID *)0 &&
+        acpi_10_rsdp != (VOID *)0 &&
+        ghost_buffer_starts_with_ascii((const UINT8 *)acpi_10_rsdp, 20U, "RSD PTR ")) {
+        selected_rsdp = acpi_10_rsdp;
+    }
+
+    if (selected_rsdp == (VOID *)0) {
+        ghost_output_log_line(system_table, "acpi rsdp_not_found\r\n");
+        return EFI_NOT_FOUND;
+    }
+
+    boot_info->acpi.rsdp_physical_address = (UINT64)(UINTN)selected_rsdp;
+    boot_info->acpi.revision = ((const UINT8 *)selected_rsdp)[15];
+    boot_info->acpi.flags = GHOST_ACPI_INFO_FLAG_RSDP_VALID;
+    boot_info->flags |= GHOST_BOOT_INFO_FLAG_ACPI_VALID;
+
+    line_buffer[0] = '\0';
+    line_length = ghost_append_ascii(line_buffer, 0, sizeof(line_buffer), "acpi rsdp=");
+    line_length = ghost_append_u64_hex(
+        line_buffer,
+        line_length,
+        sizeof(line_buffer),
+        boot_info->acpi.rsdp_physical_address);
+    line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), " revision=");
+    line_length = ghost_append_u64_decimal(line_buffer, line_length, sizeof(line_buffer), boot_info->acpi.revision);
+    line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
+    ghost_output_log_line(system_table, line_buffer);
+    return EFI_SUCCESS;
+}
+
 static VOID log_kernel_payload_status(EFI_SYSTEM_TABLE *system_table, const GhostBootInfo_t *boot_info)
 {
     char line_buffer[192];
@@ -251,8 +357,16 @@ static EFI_STATUS resolve_kernel_payload_entry(EFI_SYSTEM_TABLE *system_table, G
 {
     char line_buffer[192];
     const GhostKernelImageHeader_t *header;
+    EFI_PHYSICAL_ADDRESS expanded_buffer_address;
     UINT64 entry_point;
+    UINT64 payload_capacity_bytes;
+    UINTN copy_index;
+    UINTN expanded_page_count;
+    UINTN original_page_count;
     UINTN line_length;
+    EFI_STATUS status;
+    EFI_STATUS release_status;
+    EFI_STATUS rollback_status;
 
     if (boot_info == (VOID *)0 ||
         boot_info->kernel_payload.physical_address == 0 ||
@@ -261,6 +375,8 @@ static EFI_STATUS resolve_kernel_payload_entry(EFI_SYSTEM_TABLE *system_table, G
     }
 
     header = (const GhostKernelImageHeader_t *)(UINTN)boot_info->kernel_payload.physical_address;
+    payload_capacity_bytes =
+        (UINT64)size_bytes_to_page_count((UINTN)boot_info->kernel_payload.size_bytes) * GHOST_PAGE_SIZE;
 
     if (!ghost_buffer_starts_with_ascii((const UINT8 *)header, (UINTN)boot_info->kernel_payload.size_bytes, GHOST_KERNEL_IMAGE_MAGIC)) {
         return EFI_LOAD_ERROR;
@@ -274,7 +390,7 @@ static EFI_STATUS resolve_kernel_payload_entry(EFI_SYSTEM_TABLE *system_table, G
         header->header_size < sizeof(GhostKernelImageHeader_t) ||
         header->header_size > boot_info->kernel_payload.size_bytes ||
         header->image_size == 0 ||
-        header->image_size > (UINT64)size_bytes_to_page_count((UINTN)boot_info->kernel_payload.size_bytes) * GHOST_PAGE_SIZE ||
+        header->image_size > (UINT64)(~(UINTN)0 - (UINTN)(GHOST_PAGE_SIZE - 1ULL)) ||
         header->entry_offset < header->header_size ||
         header->entry_offset >= header->image_size) {
         line_buffer[0] = '\0';
@@ -296,6 +412,97 @@ static EFI_STATUS resolve_kernel_payload_entry(EFI_SYSTEM_TABLE *system_table, G
         line_length = ghost_append_u64_hex(line_buffer, line_length, sizeof(line_buffer), header->image_size);
         line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
         ghost_output_log_line(system_table, line_buffer);
+        return EFI_LOAD_ERROR;
+    }
+
+    if (header->image_size > payload_capacity_bytes) {
+        if (system_table->boot_services == (VOID *)0 ||
+            system_table->boot_services->free_pages == (VOID *)0) {
+            ghost_output_log_line(system_table, "kernel_payload free_pages_unavailable\r\n");
+            return EFI_LOAD_ERROR;
+        }
+
+        expanded_buffer_address = 0;
+        status = allocate_loader_pages(
+            system_table,
+            (UINTN)header->image_size,
+            &expanded_buffer_address);
+
+        if (status != EFI_SUCCESS) {
+            line_buffer[0] = '\0';
+            line_length = ghost_append_ascii(
+                line_buffer,
+                0,
+                sizeof(line_buffer),
+                "kernel_payload expanded_alloc_failed status=");
+            line_length = ghost_append_u64_hex(line_buffer, line_length, sizeof(line_buffer), (UINT64)status);
+            line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), " image_size=");
+            line_length = ghost_append_u64_hex(line_buffer, line_length, sizeof(line_buffer), header->image_size);
+            line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
+            ghost_output_log_line(system_table, line_buffer);
+            return status;
+        }
+
+        for (copy_index = 0;
+             copy_index < (UINTN)boot_info->kernel_payload.size_bytes;
+             ++copy_index) {
+            ((UINT8 *)(UINTN)expanded_buffer_address)[copy_index] =
+                ((const UINT8 *)(UINTN)boot_info->kernel_payload.physical_address)[copy_index];
+        }
+
+        original_page_count = size_bytes_to_page_count((UINTN)boot_info->kernel_payload.size_bytes);
+        expanded_page_count = size_bytes_to_page_count((UINTN)header->image_size);
+        release_status = system_table->boot_services->free_pages(
+            boot_info->kernel_payload.physical_address,
+            original_page_count);
+
+        if (release_status != EFI_SUCCESS) {
+            rollback_status = system_table->boot_services->free_pages(
+                expanded_buffer_address,
+                expanded_page_count);
+            line_buffer[0] = '\0';
+            line_length = ghost_append_ascii(
+                line_buffer,
+                0,
+                sizeof(line_buffer),
+                "kernel_payload original_release_failed status=");
+            line_length = ghost_append_u64_hex(line_buffer, line_length, sizeof(line_buffer), (UINT64)release_status);
+            line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
+            ghost_output_log_line(system_table, line_buffer);
+
+            if (rollback_status != EFI_SUCCESS) {
+                line_buffer[0] = '\0';
+                line_length = ghost_append_ascii(
+                    line_buffer,
+                    0,
+                    sizeof(line_buffer),
+                    "kernel_payload expanded_rollback_failed status=");
+                line_length = ghost_append_u64_hex(line_buffer, line_length, sizeof(line_buffer), (UINT64)rollback_status);
+                line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
+                ghost_output_log_line(system_table, line_buffer);
+            }
+
+            return release_status;
+        }
+
+        boot_info->kernel_payload.physical_address = (UINT64)expanded_buffer_address;
+        payload_capacity_bytes = (UINT64)expanded_page_count * GHOST_PAGE_SIZE;
+        header = (const GhostKernelImageHeader_t *)(UINTN)expanded_buffer_address;
+
+        line_buffer[0] = '\0';
+        line_length = ghost_append_ascii(
+            line_buffer,
+            0,
+            sizeof(line_buffer),
+            "kernel_payload allocation_grown pages=");
+        line_length = ghost_append_u64_decimal(line_buffer, line_length, sizeof(line_buffer), (UINT64)expanded_page_count);
+        line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), " capacity=");
+        line_length = ghost_append_u64_decimal(line_buffer, line_length, sizeof(line_buffer), payload_capacity_bytes);
+        line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), " bytes\r\n");
+        ghost_output_log_line(system_table, line_buffer);
+    }
+
+    if (header->image_size > payload_capacity_bytes) {
         return EFI_LOAD_ERROR;
     }
 
@@ -1018,6 +1225,20 @@ static VOID log_boot_info(EFI_SYSTEM_TABLE *system_table, const GhostBootInfo_t 
         line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
         ghost_output_log_line(system_table, line_buffer);
     }
+
+    if ((boot_info->flags & GHOST_BOOT_INFO_FLAG_ACPI_VALID) != 0ULL) {
+        line_buffer[0] = '\0';
+        line_length = ghost_append_ascii(line_buffer, 0, sizeof(line_buffer), "boot_info acpi_rsdp=");
+        line_length = ghost_append_u64_hex(
+            line_buffer,
+            line_length,
+            sizeof(line_buffer),
+            boot_info->acpi.rsdp_physical_address);
+        line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), " revision=");
+        line_length = ghost_append_u64_decimal(line_buffer, line_length, sizeof(line_buffer), boot_info->acpi.revision);
+        line_length = ghost_append_ascii(line_buffer, line_length, sizeof(line_buffer), "\r\n");
+        ghost_output_log_line(system_table, line_buffer);
+    }
 }
 
 EFI_STATUS ghost_run_phase1_loader(
@@ -1043,6 +1264,12 @@ EFI_STATUS ghost_run_phase1_loader(
     }
 
     capture_framebuffer(system_table, &s_boot_info);
+    status = capture_acpi_rsdp(system_table, &s_boot_info);
+
+    if (status != EFI_SUCCESS && status != EFI_NOT_FOUND) {
+        return status;
+    }
+
     status = capture_memory_map(system_table, &s_boot_info);
 
     if (status != EFI_SUCCESS) {

@@ -53,6 +53,9 @@ UINT32 ghost_pmm_init(const GhostMemoryMapInfo_t *memory_map);
  */
 UINT64 ghost_pmm_alloc_page(void);
 
+/* Allocate 2^page_order physically contiguous, naturally aligned pages. */
+UINT64 ghost_pmm_alloc_contiguous_pages(UINT32 page_order);
+
 /*
  * ghost_pmm_free_page — return a previously allocated page to the free pool.
  *
@@ -60,6 +63,10 @@ UINT64 ghost_pmm_alloc_page(void);
  * silently ignores double-frees (page already in the free pool).
  */
 void ghost_pmm_free_page(UINT64 physical_address);
+
+/* Rebase the bitmap pointer through the kernel's direct map after paging setup. */
+UINT32 ghost_pmm_rebase_direct_map(UINT64 direct_map_base);
+UINT32 ghost_pmm_free_contiguous_pages(UINT64 physical_address, UINT32 page_order);
 
 /*
  * ghost_pmm_get_stats — fill *stats_out with the current PMM counters.

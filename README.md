@@ -56,6 +56,7 @@ ghOSt is a ground-up operating system with two deployment profiles:
 | [Changelog](CHANGELOG.md)                      | Version history and release log                |
 | [Issue Tracker](docs/ISSUES.md)                | Known issues, planned work, and open questions |
 | [Legal Disclaimer](LEGAL_DISCLAIMER.md)        | Warranty, liability, and jurisdictional terms  |
+| [LLM Instructions](LLM-instructions.md)        | Project guidance for AI coding assistants      |
 
 ## License
 

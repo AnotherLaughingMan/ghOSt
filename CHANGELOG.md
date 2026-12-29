@@ -20,10 +20,28 @@ See the [Development Bible](docs/DEVELOPMENT_BIBLE.md) Section 16 for the full v
 #### Added
 
 - Single source-of-truth kernel version header added at `/boot/kernel/include/ghost_version.h` with compile-time constants and `GHOST_VERSION_STRING`.
+- Kernel-owned x86-64 GDT/TSS and IDT exception stubs, including a dedicated double-fault IST stack and fatal exception diagnostics.
+- Early COM1 output mirrored to QEMU debugcon, plus build-time breakpoint and general-protection fault injection for exception-handler smoke tests.
+- UEFI loader now grows its page-backed kernel allocation to cover the validated in-memory image size, including larger BSS regions.
+- Physical memory initialization now reserves page zero and places the PMM bitmap at a non-null physical address.
+- Initial 4-level x86-64 paging now builds a RAM direct map and higher-half kernel alias, rebases PMM and descriptor-table pointers, removes RAM identity mappings, and exercises 4 KiB map/unmap operations.
+- Page-aligned linker sections enforce NX/W^X with CR0.WP: kernel text is RX, rodata is R/NX, and data/BSS/direct RAM are RW/NX; unsupported NX CPUs fail closed.
+- Exception smoke-test builds exercise breakpoint, general-protection, null-page, text-write, and NX-alias execution faults after identity-map removal; page-fault logs include CR2.
+- A COM1 diagnostic monitor accepts bounded command lines for `help`, `version`, `meminfo`, `vmm`, `ticks`, and `halt`, using APIC-routed IRQ4 when available and polling otherwise.
+- UEFI hands off the ACPI RSDP; the kernel validates MADT, initializes the BSP LAPIC/x2APIC, masks the PIC and unrelated IOAPIC pins, routes COM1 IRQ4, and enables a PIT-calibrated 100 Hz LAPIC timer.
+- PMM now allocates aligned contiguous page runs, and a lazy buddy heap grows in 1 MiB arenas (64 MiB maximum), reclaims empty extra arenas, and exposes stats through the monitor `heap` command.
+- ACPI MCFG parsing and root-bus PCIe ECAM scanning now locate and reset an xHCI controller; QEMU can optionally attach its xHCI model for the smoke test.
+- ACPI DMAR/IVRS discovery parsers now validate IOMMU unit metadata and DMAR device scopes; PCI bus mastering is cleared before backend initialization.
+- PCIe MCFG enumeration now clears and readback-verifies Bus Master Enable across all advertised buses before device initialization.
+- Intel VT-d and AMD-Vi now enable strict per-device translation and pass one-page map/unmap QEMU smoke tests; PCI bus mastering requires a live mapping, and interrupt remapping remains disabled.
+- AMD-Vi coalesces QEMU's compatible IVHD type 0x10/0x11 descriptors; unsupported entry forms fail closed.
+- xHCI now maps rings, contexts, and the keyboard report buffer through the IOMMU, resets a connected root port, enables/address a slot, and configures HID boot protocol. Fixed an off-by-one Input Context endpoint index that left the keyboard ring unconfigured; QEMU now completes HID report transfers into the serial monitor.
+- The kernel clears stale UEFI pixels and draws an interactive framebuffer text monitor, mirroring the serial prompt and command output in QEMU.
 
 #### Changed
 
 - Stage0 boot banner now prints the kernel version directly from the version header (`ghOSt kernel v0.1.0`), and the Phase 1 build script now enforces/version-wires that header into stage0 compilation.
+- Phase 1 builds now use position-independent kernel code and stop immediately when a native compiler, assembler, or linker command fails.
 
 ### [0.1.0] — Kernel — 2026-04-06
 
@@ -44,7 +62,7 @@ See the [Development Bible](docs/DEVELOPMENT_BIBLE.md) Section 16 for the full v
 - **UEFI Image Packager** (`/tools/phase1/windows/New-ghOStUefiImage.ps1`) — creates a real GPT/FAT32 bootable `.img` from the staged ESP directory using `diskpart` and `qemu-img`.
 - **LLDB Debug Launcher** (`/tools/phase1/windows/Start-ghOStGdb.ps1`) — attaches LLDB to the QEMU GDB stub with the `.efi` symbol file pre-loaded.
 - **Phase 1 Bring-up Guide** (`/docs/PHASE1_BRINGUP.md`) — exact build, boot, debug, and image-packaging workflow for Phase 1.
-- **Copilot Instructions** (`/copilot-instructions.md`) — AI assistant behavioral rules (local only, not tracked in git).
+- **LLM Instructions** (`/LLM-instructions.md`) — project guidance for AI coding assistants.
 - **README** (`/README.md`) — project landing page with mission, technology summary, and documentation links.
 - `.gitignore` configured for build artifacts, IDE files, and local-only documents.
 - Dual deployment profile architecture defined: **Minimal Rescue** (floppy/USB CLI) and **Full Install** (desktop/server GUI).

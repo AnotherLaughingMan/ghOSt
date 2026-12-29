@@ -2,7 +2,7 @@
 
 #include "ghost_uefi.h"
 
-#define GHOST_BOOT_INFO_REVISION 1U
+#define GHOST_BOOT_INFO_REVISION 2U
 
 #define GHOST_KERNEL_PAYLOAD_FLAG_HEADER_VALID 0x00000001U
 #define GHOST_KERNEL_PAYLOAD_FLAG_ENTRY_VALID  0x00000002U
@@ -22,10 +22,13 @@
 #define GHOST_KERNEL_STACK_FLAG_16_BYTE_ALIGNED 0x00000004U
 #define GHOST_KERNEL_STACK_FLAG_PAGE_ALIGNED   0x00000008U
 
+#define GHOST_ACPI_INFO_FLAG_RSDP_VALID 0x00000001U
+
 #define GHOST_BOOT_INFO_FLAG_KERNEL_PAYLOAD_VALID 0x0000000000000001ULL
 #define GHOST_BOOT_INFO_FLAG_FRAMEBUFFER_VALID   0x0000000000000002ULL
 #define GHOST_BOOT_INFO_FLAG_MEMORY_MAP_VALID    0x0000000000000004ULL
 #define GHOST_BOOT_INFO_FLAG_KERNEL_STACK_VALID  0x0000000000000008ULL
+#define GHOST_BOOT_INFO_FLAG_ACPI_VALID         0x0000000000000010ULL
 
 typedef struct {
     UINT64 physical_address;
@@ -65,6 +68,12 @@ typedef struct {
 } GhostKernelStackInfo_t;
 
 typedef struct {
+    UINT64 rsdp_physical_address;
+    UINT32 revision;
+    UINT32 flags;
+} GhostAcpiInfo_t;
+
+typedef struct {
     UINT32 revision;
     UINT32 size;
     UINT64 flags;
@@ -72,4 +81,5 @@ typedef struct {
     GhostFramebufferInfo_t framebuffer;
     GhostMemoryMapInfo_t memory_map;
     GhostKernelStackInfo_t kernel_stack;
+    GhostAcpiInfo_t acpi;
 } GhostBootInfo_t;

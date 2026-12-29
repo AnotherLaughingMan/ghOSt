@@ -272,11 +272,81 @@ before halting, proving the allocator came up clean.
 - Pass 1 whitelists only known-RAM memory types to prevent high-address firmware windows from inflating the bitmap size — on a 512 MiB QEMU machine the bitmap is 16 KiB (4 pages) rather than 32 MiB.
 - `ghost_pmm_alloc_page()` and `ghost_pmm_free_page()` are fully functional.
 - The loader's BSS zero-fill ensures that kernel-payload `.bss` data is cleared before stage0 runs; the validation check was updated to compare `image_size` against allocated pages (not file bytes) so that flat binaries with a BSS section pass the header check.
-- Staged ESP boot: `kernel_stage0 pmm_ok pages_total=131072 pages_usable=129206 pages_free=129202 bitmap_base=0x0`.
-- Packaged raw-image boot: `kernel_stage0 pmm_ok pages_total=131072 pages_usable=129440 pages_free=129436 bitmap_base=0x0`.
+- Historical staged ESP boot: `kernel_stage0 pmm_ok pages_total=131072 pages_usable=129206 pages_free=129202 bitmap_base=0x0`.
+- Historical packaged raw-image boot: `kernel_stage0 pmm_ok pages_total=131072 pages_usable=129440 pages_free=129436 bitmap_base=0x0`.
+- The historical `bitmap_base=0x0` values exposed the null-page issue; the current PMM reserves page zero and the latest staged QEMU boot reports `bitmap_base=0x1000`.
 - Both boot paths continue to `kernel_stage0 framebuffer_ok` and `kernel_stage0 halted` with no regressions.
 
-**Remaining work:** None inside this issue; next work item is GDT setup, IDT bring-up, and the virtual memory manager (Phase 2).
+**Remaining work:** None inside this issue. The GDT, IDT, and VMM foundations are
+now in place; the buddy heap is tracked in ISS-0043, with scheduling and the
+syscall/IPC boundary among the next kernel-service milestones.
+
+### ISS-0043: Add a PMM-backed buddy heap
+
+| Field    | Value              |
+| -------- | ------------------ |
+| Status   | **Closed**         |
+| Priority | **P1**             |
+| Category | `kernel`           |
+| Phase    | Phase 2            |
+| Created  | 2026-04-06         |
+| Assignee | AnotherLaughingMan |
+
+**Description:** Provide the kernel with a bounded dynamic allocator backed by
+physical memory, so subsequent kernel services can allocate variable-sized
+objects without using UEFI services.
+
+**Current progress:** `ghost_heap` uses aligned contiguous PMM runs for lazy
+1 MiB buddy arenas, with a 64-arena cap, 32-byte minimum blocks, 16-byte
+allocation alignment, split/coalesce behavior, and reclamation of empty extra
+arenas. The serial monitor exposes `heap` statistics. The normal boot smoke
+test verifies writes, alignment, arena growth, and full-size reallocation
+after coalescing; `-TestHeapExhaustion` exercises the 64-arena limit. SMP
+synchronization and user-space allocation remain future work.
+
+### ISS-0044: Bring up xHCI with isolated DMA
+
+| Field    | Value              |
+| -------- | ------------------ |
+| Status   | **Closed**         |
+| Priority | **P1**             |
+| Category | `kernel`           |
+| Phase    | Phase 2            |
+| Created  | 2026-04-06         |
+| Assignee | AnotherLaughingMan |
+
+**Description:** Establish PCIe xHCI discovery, safe controller initialization,
+and IOMMU-restricted DMA resources before enabling Bus Master Enable.
+
+**Current progress:** The kernel validates ACPI MCFG and scans PCIe segment 0,
+bus 0 using ECAM, clears/verifies Bus Master Enable across advertised buses,
+maps the xHCI BAR as uncached NX MMIO, then configures command/event rings and
+device contexts through the selected IOMMU. It resets the connected port and
+issues Enable Slot and Address Device. QEMU's `-UsbXhci -UsbKeyboard
+-IntelIommu` path succeeds while DMA stays confined to mapped ring/context
+pages; interrupt delivery remains disabled.
+
+### ISS-0045: Deliver HID boot-keyboard input
+
+| Field    | Value              |
+| -------- | ------------------ |
+| Status   | **Closed**         |
+| Priority | **P1**             |
+| Category | `kernel`           |
+| Phase    | Phase 2            |
+| Created  | 2026-12-29         |
+| Assignee | AnotherLaughingMan |
+
+**Description:** Poll the configured HID boot-protocol keyboard's interrupt-IN
+endpoint and deliver decoded key transitions into the existing serial monitor
+line editor. Keep every report buffer mapped through the IOMMU, retain the BME
+gate, and handle idle/NAK reports without blocking COM1.
+
+**Resolution:** The keyboard endpoint context was written one context slot too
+early: Configure Endpoint enabled DCI 3 with an empty transfer-ring pointer.
+After correcting the Input Context offset, QEMU fetched the Normal TRB, completed
+interrupt-IN reports, and a real host-key `help` command reached the monitor.
+No user-mode keyboard input is implemented.
 
 ---
 
@@ -563,7 +633,17 @@ before halting, proving the allocator came up clean.
 | Created  | 2026-03-07         |
 | Assignee | AnotherLaughingMan |
 
-**Description:** IOMMU provides hardware-enforced DMA isolation — without it, any bus-mastering PCIe device can read/write any physical memory. Implement: ACPI DMAR table parsing (Intel VT-d) and IVRS table parsing (AMD-Vi), DMA remapping with per-device page tables, interrupt remapping, identity mapping during early boot, fault logging with BDF identification. Must be enabled before any device performs DMA on production systems. See Bible Section 5.4.1.
+**Description:** IOMMU provides hardware-enforced DMA isolation — without it, any bus-mastering PCIe device can read/write any physical memory. Implement ACPI DMAR (Intel VT-d) and IVRS (AMD-Vi) discovery, deny-by-default per-device DMA page tables, interrupt remapping, and fault logging with BDF identification. Do not enable PCI bus mastering until translation and the device's restricted mappings are active; do not use a global identity domain. See Bible Section 5.4.1.
+
+**Current progress:** ACPI DMAR/IVRS table-discovery parsers are in place,
+including DMAR DRHD scopes and validated IVHD metadata. Both VT-d and AMD-Vi
+initialize under QEMU and pass a per-device one-page map/unmap smoke test. The
+AMD-Vi backend coalesces matching IVHD type 0x10/0x11 descriptors and supports
+all-device and exact device-select entries; aliases, ranges, special entries,
+and unsupported reserved-memory forms fail closed. PCI Bus Master Enable is
+cleared and verified across ACPI MCFG buses, and the enable helper rejects
+functions without a live mapping. Interrupt remapping remains deferred, and
+keyboard DMA stays blocked until USB device mappings are wired.
 
 ---
 
@@ -579,6 +659,12 @@ before halting, proving the allocator came up clean.
 | Assignee | AnotherLaughingMan |
 
 **Description:** The interrupt delivery subsystem is foundational for everything: timer, scheduler, device interrupts, SMP. Implement: legacy 8259 PIC disable, Local APIC initialization per core, IOAPIC redirection table programming, MADT-based topology discovery, x2APIC detection and MSR-based initialization when available, IPI support for SMP startup and TLB shootdowns. See Bible Section 5.4.2.
+
+**Current progress:** UEFI passes the ACPI RSDP in BootInfo revision 2. The
+kernel validates the MADT, initializes the BSP LAPIC (x2APIC when CPUID allows),
+masks the legacy PIC and unrelated IOAPIC entries, routes COM1 IRQ4, and runs a
+calibrated 100 Hz LAPIC timer. Other device routes, per-core initialization,
+and IPIs remain open.
 
 ---
 
@@ -639,6 +725,12 @@ before halting, proving the allocator came up clean.
 | Assignee | AnotherLaughingMan |
 
 **Description:** The kernel must boot to a working CLI shell with no GPU, no keyboard, and no display — serial console only. Parse ACPI SPCR table for firmware-configured serial parameters. Ensure no code path panics or stalls on missing framebuffer. Server deployments depend entirely on this. See Bible Section 5.4.7.
+
+**Current progress:** The kernel has a COM1 diagnostic monitor with `help`,
+`version`, `meminfo`, `vmm`, `heap`, `usb`, `ticks`, and `halt` commands. It uses
+APIC-routed IRQ4 when available and polling as a fallback. It is not a user-mode
+CLI, still assumes COM1 at 115200 8N1 instead of parsing SPCR, and does not run
+without a serial device; this issue remains open.
 
 ---
 

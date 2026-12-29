@@ -101,23 +101,43 @@ kernel_payload entry_point=0x...
 kernel_payload header_ok
 kernel_payload abi_ok
 kernel_payload ownership=kernel
+acpi rsdp=0x... revision=2
 gop mode=0 resolution=1280x800 format=BGRR8 ppsl=1280
 gop framebuffer_base=0x80000000 framebuffer_size=0x3E8000
 memory_map descriptors=... descriptor_size=48 version=1
 usable type=Conventional start=0x... pages=... bytes=0x...
 usable_after_exit_total=0x... bytes
-boot_info revision=1 size=160 flags=0xF
+boot_info revision=2 size=176 flags=0x1F
 boot_info kernel_base=0x... kernel_size=0x... kernel_flags=0x1F
 boot_info framebuffer_base=0x... framebuffer_size=0x... framebuffer_flags=0x3
 boot_info memory_map_base=0x... memory_map_size=0x... map_key=0x... memory_map_flags=0x5
 boot_info kernel_stack_base=0x... kernel_stack_size=0x10000 kernel_stack_top=0x... kernel_stack_flags=0xF
+boot_info acpi_rsdp=0x... revision=2
 exit_boot_services map_ready key=0x... flags=0x7
 exit_boot_services ok
 kernel_entry jumping
+ghOSt kernel v0.1.0
 kernel_stage0 entered
+kernel_stage0 interrupts_ready
 kernel_stage0 boot_info_ok
+kernel_stage0 pmm_ok pages_total=131072 pages_usable=<N> pages_free=<N> bitmap_base=0x1000
+kernel_stage0 vmm_init
+kernel_stage0 vmm_ready root=0x<addr> kernel_virtual=0xFFFFFFFF80000000 direct_map=0xFFFF800000000000
+kernel_stage0 higher_half_switch
+kernel_stage0 higher_half_ok rip=0xFFFFFFFF8...
+kernel_stage0 identity_map_removed
+kernel_stage0 vmm_map_unmap_ok
+kernel_stage0 pci_dma_quiesced buses=<N> functions=<N> bus_masters_cleared=<N>
+kernel_stage0 usb_xhci_unavailable status=2
+kernel_stage0 iommu_discovery dmar=status:2 dmar_opt_out=unknown ivrs=status:2 dma_translation=not_initialized
+kernel_stage0 iommu_translation_unavailable status=2 bus_master=off
+kernel_stage0 pmm_after_vmm pages_free=<N>
+kernel_stage0 heap_ready
 kernel_stage0 framebuffer_ok
-kernel_stage0 halted
+kernel_stage0 apic_ready mode=<xapic|x2apic> timer_hz=100 uart_irq=on
+kernel_stage0 monitor_ready
+ghOSt diagnostic monitor; type help
+ghOSt>
 ```
 
 The same banner, kernel-payload summary, GOP summary, and memory-map summary also appear in
@@ -276,6 +296,7 @@ kernel_payload loaded size=
 kernel_payload entry_point=
 kernel_payload header_ok
 kernel_payload abi_ok
+acpi rsdp=
 gop mode=
 gop framebuffer_base=
 memory_map descriptors=
@@ -285,20 +306,293 @@ boot_info kernel_base=
 boot_info framebuffer_base=
 boot_info memory_map_base=
 boot_info kernel_stack_base=
+boot_info acpi_rsdp=
 exit_boot_services ok
 kernel_entry jumping
 kernel_stage0 entered
 kernel_stage0 boot_info_ok
 kernel_stage0 pmm_init
 kernel_stage0 pmm_ok pages_total=131072 pages_usable=<N> pages_free=<N> bitmap_base=0x<addr>
+kernel_stage0 vmm_init
+kernel_stage0 vmm_ready root=0x<addr> kernel_virtual=0xFFFFFFFF80000000 direct_map=0xFFFF800000000000
+kernel_stage0 higher_half_switch
+kernel_stage0 higher_half_ok rip=0xFFFFFFFF8...
+kernel_stage0 identity_map_removed
+kernel_stage0 vmm_map_unmap_ok
+kernel_stage0 pmm_after_vmm pages_free=<N>
 kernel_stage0 framebuffer_ok
-kernel_stage0 halted
+kernel_stage0 apic_ready mode=<xapic|x2apic> timer_hz=100 uart_irq=on
+kernel_stage0 monitor_ready
+ghOSt diagnostic monitor; type help
+ghOSt>
 ```
 
 `pages_total` equals the highest physical RAM address divided by 4096. On the
 512 MiB QEMU machine this is 131072. `pages_free` is slightly less than
-`pages_usable` because the bitmap itself occupies a few pages of
-EfiConventionalMemory at `bitmap_base`.
+`pages_usable` because the bitmap occupies a few pages of EfiConventionalMemory
+and physical page zero is reserved. The bitmap base must be nonzero because
+zero is the PMM's allocation-failure sentinel.
+
+The kernel writes diagnostics to both QEMU debugcon and COM1 (115200 8N1), and
+uses APIC-routed COM1 IRQ4 for monitor input when available, with a polled
+fallback. The kernel installs its own GDT, TSS, and exception IDT before PMM
+initialization. It discovers ACPI through the UEFI configuration-table handoff,
+parses MADT, masks the legacy PIC and all IOAPIC pins, then routes COM1 IRQ4 and
+enables a calibrated 100 Hz local-APIC timer. Other device IRQs remain masked.
+QEMU currently reports `mode=xapic`; x2APIC is selected when CPUID advertises
+support.
+
+### Run the serial diagnostic monitor
+
+The QEMU display now shows the diagnostic text monitor and mirrors its output
+to COM1. To open the GUI **and a separate PowerShell window** for that serial
+mirror, run this from the repository root:
+
+```powershell
+pwsh -NoProfile -File .\tools\phase0\windows\Start-ghOStQemuPreview.ps1
+```
+
+The new PowerShell window stays open while QEMU is running. Type `help` there
+and press Enter; the command and response appear in both the PowerShell window
+and QEMU display. QEMU does not open a PowerShell window by itself. To use the
+original launcher directly, run it from an already-open PowerShell terminal
+without `-SerialLogPath`:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug\esp `
+    -NoGraphic
+```
+
+Type `help`, `version`, `meminfo`, `vmm`, `heap`, `usb`, `ticks`, or `halt` in the
+integrated terminal. The `heap` command reports arena, allocation, and free
+byte counts. The kernel heap uses PMM-backed 1 MiB buddy arenas, allocated
+lazily up to 64 arenas (64 MiB). It retains its initial arena and returns other
+fully coalesced arenas to the PMM. The normal boot smoke test exercises
+splitting, coalescing, alignment, and arena growth. A separate QEMU build can
+exercise the arena limit:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-heap-exhaustion `
+    -TestHeapExhaustion
+```
+
+Boot the `debug-heap-exhaustion` ESP and check for
+`kernel_stage0 heap_capacity_test_ok`. This test temporarily fills the heap to
+its 64-arena cap, checks the next allocation fails with the limit status, then
+frees the blocks and returns the extra arenas to the PMM. This is a temporary
+kernel diagnostic monitor, not the planned user-mode shell. When APIC
+initialization succeeds, `ticks` reports the calibrated 100 Hz local-APIC
+timer count.
+
+### xHCI controller discovery smoke test
+
+Start the normal staged ESP with QEMU's xHCI controller enabled:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug\esp `
+    -DebugConPath .\out\phase1\uefi-sign-of-life\debug\xhci.log `
+    -NoGraphic `
+    -UsbXhci
+```
+
+The boot log should contain `kernel_stage0 usb_xhci_ready` with the PCI BDF,
+vendor/device IDs, HCI version, port count, `pci_command`, and `bus_master=off`.
+The monitor's `usb` command reports the controller and PCI command state. This
+milestone scans all ACPI MCFG buses and clears/readback-verifies PCI Bus Master
+enable, then scans PCIe segment 0, bus 0 for xHCI and resets that controller.
+With IOMMU enabled, it maps controller command/event rings, resets a connected
+root port, enables a slot, addresses the USB device, fetches its configuration
+descriptors, and selects HID boot protocol. It maps the controller's DMA pages
+before enabling PCI bus mastering, then leaves that bit on only while the live
+IOMMU mappings are installed. Keyboard report polling is connected to the
+monitor input path. Controller interrupts remain disabled.
+
+To attach QEMU's boot-protocol HID keyboard behind the IOMMU:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug\esp `
+    -NoGraphic `
+    -UsbXhci `
+    -UsbKeyboard `
+    -IntelIommu
+```
+
+The log reports `connected_ports=1`, `addressed=1`, and `keyboard_ready=1` when
+QEMU's keyboard is enumerated and configured; `keyboard_ready=1` alone does not
+prove keypresses are being delivered. Its controller DMA is restricted to the
+explicitly mapped rings, contexts, and report buffer. The keyboard endpoint
+context was corrected, and a real host-key `help` command was verified through
+xHCI into the monitor. Focus the QEMU window and type `help`; the typed command
+and response appear on the QEMU display and in the PowerShell serial mirror. To
+use the COM1 path instead, type `help` directly in that PowerShell window.
+
+For USB input diagnosis, pass `-QemuTracePath
+.\out\phase1\uefi-sign-of-life\debug\usb-input.trace` to the launcher. The
+trace records QEMU keyboard events and xHCI transfer outcomes; start typing only
+after `monitor_ready` appears in the serial output.
+
+### IOMMU DMA-remapping status (interrupt remapping deferred)
+
+The kernel scans ACPI DMAR/IVRS metadata and attempts the selected DMA-remapping
+backend only after PCI Bus Master Enable has been cleared and read back across
+all MCFG buses. For QEMU VT-d, add `-IntelIommu` alongside `-UsbXhci`; the log
+should include `iommu_dma_translation_ready backend=vtd` and
+`iommu_dma_map_test_ok bme=off`. For AMD-Vi, use `-AmdIommu`; the local QEMU
+setup discovers two IVHD units and should report
+`iommu_dma_translation_ready backend=amdvi` and `iommu_dma_map_test_ok bme=off`.
+Unsupported RMRR/IVHD forms fail closed. If a backend is unavailable, the kernel
+reports its status and keeps PCI bus mastering off. Interrupt remapping is
+deferred, and USB keyboard DMA remains unavailable until its device-specific
+mappings are verified.
+
+The smoke test verifies that a device without an active DMA mapping cannot
+re-enable PCI Bus Master Enable. It maps one PMM page for xHCI, verifies the
+translated context, unmaps and invalidates the page, then returns the page to
+PMM. Later xHCI startup installs its ring/context/report mappings and enables
+bus mastering only after the translation-ready gate passes.
+
+### Preview without Visual Studio Code
+
+The IDE is not required. Open an ordinary PowerShell terminal, change to the
+repository folder, build, then launch QEMU with its display window:
+
+```powershell
+Set-Location C:\Projects\C\GhostOS
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug\esp `
+    -UsbXhci `
+    -UsbKeyboard `
+    -IntelIommu
+```
+
+QEMU opens its display with a `GHOST KERNEL READY` status panel; the diagnostic
+monitor stays interactive in that PowerShell terminal. This is a kernel
+bring-up preview, not yet a graphical desktop or standalone rescue shell.
+
+To run it on another Windows machine without the source tree, package a bootable
+image on the development machine (packaging requires an elevated terminal),
+then copy the image to the target:
+
+```powershell
+pwsh -File .\tools\phase1\windows\New-ghOStUefiImage.ps1 `
+    -ImagePath .\out\phase1\uefi-sign-of-life\debug\ghost-uefi.img
+```
+
+Install QEMU and obtain OVMF firmware on the target. The launcher can boot the
+copied image from PowerShell using that machine's manifest and firmware paths:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -DiskImagePath D:\ghOSt\ghost-uefi.img `
+    -ManifestPath D:\ghOSt\toolchain.manifest.json
+```
+
+The staged-ESP fast path also works outside the IDE, but requires copying the
+complete `esp` directory. The `.img` is the simpler portable preview artifact.
+
+### VMM smoke test
+
+The normal boot smoke test checks that the kernel executes through its
+higher-half alias and that a temporary 4 KiB mapping can be created, accessed
+through both aliases, and removed. The kernel first uses identity mappings to
+build its replacement tables, then rebases the PMM bitmap and GDT/TSS/IDT
+pointers and switches to a root with no RAM identity mappings. Physical page
+zero remains unmapped, RAM is available through the direct map, and framebuffer
+MMIO remains explicitly mapped with cache-disable attributes.
+
+### Exception-handler tests
+
+Build a separate image that deliberately raises a breakpoint exception:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-exception-test `
+    -TestExceptionHandlers
+```
+
+Boot the test ESP and check its debugcon or serial log for
+`kernel_stage0 higher_half_ok`, then
+`kernel_exception vector=3 name=breakpoint error=0x0` followed by
+`kernel_exception halted`:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug-exception-test\esp `
+    -DebugConPath .\out\phase1\uefi-sign-of-life\debug-exception-test\exception.log `
+    -SerialLogPath .\out\phase1\uefi-sign-of-life\debug-exception-test\serial.log `
+    -NoGraphic `
+    -ResetFirmwareState
+```
+
+For the CPU-error-code path, build with `-TestGeneralProtectionHandler` and
+use a different `-Configuration`:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-gp-test `
+    -TestGeneralProtectionHandler
+```
+
+Boot `out\phase1\uefi-sign-of-life\debug-gp-test\esp` with the same QEMU
+launcher. This raises a non-canonical-address general-protection fault and
+should report vector 13.
+
+Build and boot the null-page test to exercise the page-fault error-code path:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-vmm-pf `
+    -TestPageFaultHandler
+
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug-vmm-pf\esp `
+    -NoGraphic `
+    -ResetFirmwareState
+```
+
+Expected output includes `kernel_exception vector=14 name=page_fault cr2=0x0`.
+
+### Exercise W^X protections
+
+The kernel text alias is read-only/executable; its direct-map alias is
+read-only/non-executable. Data, BSS, stacks, and ordinary RAM are writable and
+non-executable. Build a fault-injection image to verify writes to kernel text
+fault with a present/write error code:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-wx-write `
+    -TestWriteProtectHandler
+```
+
+Build another image to attempt execution through the non-executable direct-map
+alias:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-wx-execute `
+    -TestExecuteProtectHandler
+```
+
+Boot the first test image with QEMU:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug-wx-write\esp `
+    -NoGraphic `
+    -ResetFirmwareState
+```
+
+Repeat with `debug-wx-execute\esp` to run the NX-alias test. The expected
+page-fault error codes are `0x3` for a write to read-only text and `0x11` for
+instruction fetch through an NX mapping. The build refuses to produce a test
+image when NX is unsupported at runtime; the production kernel stops with an
+explicit VMM unsupported-feature diagnostic on CPUs without NX.
 
 If the log file exists but is empty, OVMF did not reach `efi_main`. Check:
 
@@ -314,6 +608,27 @@ If the log file exists but is empty, OVMF did not reach `efi_main`. Check:
 ```
 boot/
   kernel/
+    arch/
+      x86_64/
+        kernel_console.c       COM1/debugcon output, UART detection, and line input
+        kernel_interrupts.c    GDT, TSS, IDT, and fatal exception reporting
+        kernel_interrupts.asm  GDT reload and exception entry stubs
+        kernel_vmm.c           4-level page-table operations and map/unmap APIs
+        kernel_vmm_bootstrap.c UEFI memory map, direct map, high alias, and W^X
+        kernel_vmm.asm         CR3/NX switch to the higher-half entry point
+        kernel_acpi.c          ACPI checksum validation and MADT discovery
+        kernel_apic.c          BSP LAPIC/x2APIC and timer calibration
+        kernel_apic_io.c       IOAPIC masking and MADT-based COM1 IRQ routing
+        kernel_apic_io.c       IOAPIC masking and MADT-based COM1 IRQ routing
+    include/
+      ghost_kernel_console.h   Early kernel console interface
+      ghost_kernel_interrupts.h Exception frame and initialization interface
+      ghost_kernel_vmm.h      VMM context, address layout, and mapping APIs
+      ghost_kernel_vmm_internal.h Internal page-table helpers
+      ghost_kernel_acpi.h     Parsed ACPI MADT information
+      ghost_kernel_apic.h     APIC initialization and timer interface
+      ghost_kernel_apic_internal.h APIC/MMIO helper interfaces
+      ghost_kernel_apic_internal.h APIC/MMIO helper interfaces
     mm/
       ghost_pmm.c             Early physical memory manager (bitmap allocator)
     stage0/
@@ -381,17 +696,33 @@ bitmap allocator over the physical address space of the RAM regions seen in the
 map, and exposes `ghost_pmm_alloc_page()` / `ghost_pmm_free_page()` to the
 early kernel. On a 512 MiB QEMU machine the PMM reports approximately
 `pages_total=131072`, `pages_usable≈129000`, `pages_free≈129000` (minus the few
-bytes for the bitmap itself) via the `kernel_stage0 pmm_ok` log line.
+pages consumed by the bitmap and the reserved null page) via the
+`kernel_stage0 pmm_ok` log line.
 
-The next follow-on work moves up-stack into virtual memory management:
+The kernel now replaces the firmware GDT, loads a kernel TSS, installs fatal
+handlers for CPU exception vectors 0–31, and routes exception diagnostics and
+ordinary boot logs to COM1 as well as debugcon. Vector 8 uses a dedicated IST
+stack. The first VMM installs 4-level page tables, maps RAM with 2 MiB pages
+where aligned and 4 KiB pages at edges, installs a 4 KiB higher-half kernel
+alias, switches to that alias with a direct-mapped stack, rebases PMM and
+descriptor-table pointers, removes RAM identity mappings, and explicitly maps
+framebuffer MMIO. It verifies a live 4 KiB map/unmap operation and post-switch
+exception reporting. NX is required; kernel text is RX, rodata is R/NX, and
+data/BSS/direct RAM are RW/NX. The UEFI loader passes ACPI RSDP in BootInfo
+revision 2; the kernel validates MADT and enables a calibrated 100 Hz
+LAPIC/x2APIC timer plus COM1 IRQ4. The 8259 PIC and all other IOAPIC device
+inputs remain masked.
 
-1. **GDT setup** — install a 64-bit flat-model Global Descriptor Table before
-   any interrupt or protection work can proceed.
-2. **IDT + basic exception handlers** — set up the Interrupt Descriptor Table
-   with at minimum page-fault, GP-fault, and double-fault handlers so crashes
-   diagnose cleanly rather than resetting the machine.
-3. **Virtual memory manager** — implement `map_page()` / `unmap_page()` using
-   the PMM for page-table page allocations, and remap the kernel to a
-   canonical higher-half virtual address.
+The next follow-on work is to complete the protection boundary and route
+external interrupts:
+
+1. **Kernel hardening** — add stack guard pages and transition-time read-only
+   protection for immutable kernel data.
+2. **External interrupt routing** — add keyboard/storage/device routes,
+   implement remaining IRQ handlers and IPIs, and keep legacy PIC inputs masked.
+3. **User-mode foundation** — define the process/thread, syscall, and IPC
+   contracts needed to move the rescue shell out of the kernel monitor.
+4. **Rescue storage and shell** — add GPT/FAT access, a minimal user runtime,
+   command execution, and filesystem navigation.
 
 See `docs/DEVELOPMENT_BIBLE.md` Section 17.3 for the full Phase 2 task table.

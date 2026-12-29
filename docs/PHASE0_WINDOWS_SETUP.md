@@ -93,6 +93,19 @@ C:\Dev\Tools\qemu\share\edk2-i386-vars.fd
 
 That `edk2-i386-vars.fd` filename looks odd, but QEMU's own x86-64 firmware descriptor points to it as the NVRAM template for x86-64 UEFI boot.
 
+You do not install these files into Windows or copy them into the ESP. The
+repository launcher references the code file as read-only and automatically
+copies the variables template into `%LOCALAPPDATA%\ghOSt\qemu\` for writable
+UEFI NVRAM state. `-ResetFirmwareState` recreates that writable copy from the
+template. Verify both configured paths with:
+
+```powershell
+pwsh -File .\tools\phase0\windows\Test-Phase0Toolchain.ps1
+```
+
+If the verifier prints `UEFI Code Firmware ... Exists=True` and `UEFI Vars
+Template ... Exists=True`, OVMF is ready; no separate setup step is required.
+
 If you still want a separate firmware location later, copy them into a dedicated directory such as:
 
 ```text

@@ -4,30 +4,41 @@ SECTIONS
 {
     . = 0;
 
+    __ghost_header_start = .;
     .ghost_header : ALIGN(16)
     {
         KEEP(*(.ghost_header))
     }
 
-    .text : ALIGN(16)
+    __ghost_header_end = .;
+
+    .text : ALIGN(4096)
     {
+        __ghost_text_start = .;
         *(.text*)
+        __ghost_text_end = .;
     }
 
-    .rodata : ALIGN(16)
+    .rodata : ALIGN(4096)
     {
+        __ghost_rodata_start = .;
         *(.rodata*)
+        __ghost_rodata_end = .;
     }
 
-    .data : ALIGN(16)
+    .data : ALIGN(4096)
     {
+        __ghost_data_start = .;
         *(.data*)
+        __ghost_data_end = .;
     }
 
-    .bss : ALIGN(16)
+    .bss : ALIGN(4096)
     {
+        __ghost_bss_start = .;
         *(.bss*)
         *(COMMON)
+        __ghost_bss_end = .;
     }
 
     ghost_kernel_image_end = .;

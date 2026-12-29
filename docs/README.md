@@ -10,6 +10,7 @@ This directory contains all architecture documentation, design references, and d
 | **Issue Tracker**          | `ISSUES.md`               | Issue tracking, planned work, and open questions.                                           |
 | **Windows Phase 0 Setup**  | `PHASE0_WINDOWS_SETUP.md` | Low-risk Windows bootstrap guidance for toolchain and QEMU/OVMF setup.                      |
 | **Phase 1 Bring-up Guide** | `PHASE1_BRINGUP.md`       | Exact build, boot, and debug workflow for the first UEFI sign-of-life and image milestones. |
+| **LLM Instructions**       | `../LLM-instructions.md`  | Project guidance for AI coding assistants.                                             |
 | **Architecture Decisions** | `decisions/`              | Individual ADRs for significant design choices.                                             |
 
 ## Rules

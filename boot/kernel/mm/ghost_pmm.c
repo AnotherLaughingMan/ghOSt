@@ -15,7 +15,8 @@
  * Module-level state — zero-initialised by the flat binary (.bss region).
  * ------------------------------------------------------------------------- */
 
-static UINT8  *s_bitmap;           /* physical address of the bitmap buffer  */
+static UINT8  *s_bitmap;           /* active virtual address of the bitmap   */
+static UINT64  s_bitmap_physical_address;
 static UINT64  s_bitmap_bit_count; /* total page-frame entries tracked       */
 static UINT64  s_free_pages;       /* current count of free (set) bits       */
 static UINT64  s_usable_pages;     /* pages in reclaimable regions at init   */
@@ -134,6 +135,7 @@ UINT32 ghost_pmm_init(const GhostMemoryMapInfo_t *memory_map)
     UINT64 bitmap_byte_count;
     UINT64 bitmap_page_count;
     UINT64 bitmap_home_address;
+    UINT64 bitmap_region_pages;
     UINT64 first_page;
     UINT64 page_count;
     UINT64 i;
@@ -216,11 +218,22 @@ UINT32 ghost_pmm_init(const GhostMemoryMapInfo_t *memory_map)
             continue;
         }
 
-        if (descriptor->number_of_pages < bitmap_page_count) {
+        bitmap_home_address = descriptor->physical_start;
+        bitmap_region_pages = descriptor->number_of_pages;
+
+        if (bitmap_home_address == 0ULL) {
+            if (bitmap_region_pages == 0ULL) {
+                continue;
+            }
+
+            bitmap_home_address = GHOST_PMM_PAGE_SIZE_BYTES;
+            --bitmap_region_pages;
+        }
+
+        if (bitmap_region_pages < bitmap_page_count) {
             continue;
         }
 
-        bitmap_home_address = descriptor->physical_start;
         bitmap_placed       = 1;
         break;
     }
@@ -231,6 +244,7 @@ UINT32 ghost_pmm_init(const GhostMemoryMapInfo_t *memory_map)
 
     /* Anchor the bitmap pointer and zero it (all pages initially marked used). */
     s_bitmap     = (UINT8 *)(UINTN)bitmap_home_address;
+    s_bitmap_physical_address = bitmap_home_address;
     s_free_pages = 0;
     pmm_clear_bitmap(bitmap_byte_count);
 
@@ -259,6 +273,7 @@ UINT32 ghost_pmm_init(const GhostMemoryMapInfo_t *memory_map)
     pmm_mark_range_used(
         bitmap_home_address / GHOST_PMM_PAGE_SIZE_BYTES,
         bitmap_page_count);
+    pmm_mark_range_used(0ULL, 1ULL);
 
     s_initialized = 1;
     return GHOST_PMM_SUCCESS;
@@ -301,6 +316,90 @@ UINT64 ghost_pmm_alloc_page(void)
     return 0;
 }
 
+UINT64 ghost_pmm_alloc_contiguous_pages(UINT32 page_order)
+{
+    UINT64 page_count;
+    UINT64 candidate_page;
+    UINT64 first_page;
+    UINT64 page_index;
+    UINT64 aligned_page;
+    UINT8  range_is_free;
+
+    if (!s_initialized || page_order >= 63U) {
+        return 0ULL;
+    }
+
+    page_count = 1ULL << page_order;
+
+    if (page_count > s_bitmap_bit_count) {
+        return 0ULL;
+    }
+
+    candidate_page = 0ULL;
+
+    while (candidate_page <= s_bitmap_bit_count - page_count) {
+        if (candidate_page > (~0ULL - (page_count - 1ULL))) {
+            return 0ULL;
+        }
+
+        aligned_page = (candidate_page + page_count - 1ULL) & ~(page_count - 1ULL);
+
+        if (aligned_page > s_bitmap_bit_count - page_count) {
+            return 0ULL;
+        }
+
+        range_is_free = 1U;
+
+        for (page_index = aligned_page; page_index < aligned_page + page_count; ++page_index) {
+            if (!pmm_bitmap_test_bit(page_index)) {
+                candidate_page = page_index + 1ULL;
+                range_is_free = 0U;
+                break;
+            }
+        }
+
+        if (range_is_free != 0U) {
+            first_page = aligned_page;
+            pmm_mark_range_used(first_page, page_count);
+            return first_page * GHOST_PMM_PAGE_SIZE_BYTES;
+        }
+    }
+
+    return 0ULL;
+}
+
+UINT32 ghost_pmm_free_contiguous_pages(UINT64 physical_address, UINT32 page_order)
+{
+    UINT64 page_count;
+    UINT64 first_page;
+    UINT64 page_index;
+
+    if (!s_initialized ||
+        physical_address == 0ULL ||
+        page_order >= 63U ||
+        (physical_address & (GHOST_PMM_PAGE_SIZE_BYTES - 1ULL)) != 0ULL) {
+        return GHOST_PMM_ERROR_INVALID;
+    }
+
+    page_count = 1ULL << page_order;
+    first_page = physical_address / GHOST_PMM_PAGE_SIZE_BYTES;
+
+    if ((first_page & (page_count - 1ULL)) != 0ULL ||
+        first_page >= s_bitmap_bit_count ||
+        page_count > s_bitmap_bit_count - first_page) {
+        return GHOST_PMM_ERROR_INVALID;
+    }
+
+    for (page_index = first_page; page_index < first_page + page_count; ++page_index) {
+        if (pmm_bitmap_test_bit(page_index)) {
+            return GHOST_PMM_ERROR_INVALID;
+        }
+    }
+
+    pmm_mark_range_free(first_page, page_count);
+    return GHOST_PMM_SUCCESS;
+}
+
 void ghost_pmm_free_page(UINT64 physical_address)
 {
     UINT64 page_index;
@@ -325,6 +424,19 @@ void ghost_pmm_free_page(UINT64 physical_address)
     }
 }
 
+UINT32 ghost_pmm_rebase_direct_map(UINT64 direct_map_base)
+{
+    if (!s_initialized ||
+        s_bitmap_physical_address == 0ULL ||
+        direct_map_base == 0ULL ||
+        s_bitmap_physical_address > (~0ULL - direct_map_base)) {
+        return GHOST_PMM_ERROR_INVALID;
+    }
+
+    s_bitmap = (UINT8 *)(UINTN)(direct_map_base + s_bitmap_physical_address);
+    return GHOST_PMM_SUCCESS;
+}
+
 void ghost_pmm_get_stats(GhostPmmStats_t *stats_out)
 {
     UINT64 bitmap_byte_count;
@@ -340,6 +452,6 @@ void ghost_pmm_get_stats(GhostPmmStats_t *stats_out)
     stats_out->total_pages         = s_bitmap_bit_count;
     stats_out->usable_pages        = s_usable_pages;
     stats_out->free_pages          = s_free_pages;
-    stats_out->bitmap_base_address = (UINT64)(UINTN)s_bitmap;
+    stats_out->bitmap_base_address = s_bitmap_physical_address;
     stats_out->bitmap_page_count   = bitmap_page_count;
 }
