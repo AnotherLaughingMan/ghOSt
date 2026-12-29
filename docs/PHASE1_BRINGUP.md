@@ -463,16 +463,13 @@ repository folder, build, then launch QEMU with its display window:
 ```powershell
 Set-Location C:\Projects\C\GhostOS
 pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1
-pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
-    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug\esp `
-    -UsbXhci `
-    -UsbKeyboard `
-    -IntelIommu
+pwsh -NoProfile -File .\tools\phase0\windows\Start-ghOStQemuPreview.ps1
 ```
 
-QEMU opens its display with a `GHOST KERNEL READY` status panel; the diagnostic
-monitor stays interactive in that PowerShell terminal. This is a kernel
-bring-up preview, not yet a graphical desktop or standalone rescue shell.
+QEMU opens with the framebuffer text monitor, and the new PowerShell window
+mirrors its serial prompt and output. Type `help` in either window; USB keys in
+the QEMU window and serial input in PowerShell both reach the monitor. This is
+a kernel bring-up monitor, not yet a user-mode shell or desktop.
 
 To run it on another Windows machine without the source tree, package a bootable
 image on the development machine (packaging requires an elevated terminal),
