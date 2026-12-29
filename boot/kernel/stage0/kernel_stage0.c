@@ -75,6 +75,8 @@ typedef struct {
     UINT8 columns[5];
 } GhostFramebufferGlyph_t;
 
+extern const UINT8 ghost_kernel_logo_rgba[];
+
 static const GhostFramebufferInfo_t *s_framebuffer_console_info;
 static char s_framebuffer_console_cells[
     GHOST_FRAMEBUFFER_CONSOLE_MAX_COLUMNS * GHOST_FRAMEBUFFER_CONSOLE_MAX_ROWS];
@@ -139,6 +141,69 @@ static VOID framebuffer_fill_rect(
         }
 
         row += framebuffer->pixels_per_scan_line;
+    }
+}
+
+static VOID framebuffer_draw_logo(
+    const GhostFramebufferInfo_t *framebuffer,
+    UINT32 left,
+    UINT32 top,
+    UINT32 width,
+    UINT32 height)
+{
+    volatile UINT32 *framebuffer_pixel;
+    const UINT8 *source_pixel;
+    UINT32 source_x;
+    UINT32 source_y;
+    UINT32 destination_color;
+    UINT32 red;
+    UINT32 green;
+    UINT32 blue;
+    UINT32 alpha;
+    UINT32 x;
+    UINT32 y;
+
+    if (width == 0U || height == 0U ||
+        left >= framebuffer->width || top >= framebuffer->height ||
+        width > framebuffer->width - left || height > framebuffer->height - top) {
+        return;
+    }
+
+    for (y = 0U; y < height; ++y) {
+        source_y = y * 64U / height;
+        for (x = 0U; x < width; ++x) {
+            source_x = x * 64U / width;
+            source_pixel = &ghost_kernel_logo_rgba[
+                (source_y * 64U + source_x) * 4U];
+            alpha = source_pixel[3];
+            if (alpha == 0U) {
+                continue;
+            }
+
+            framebuffer_pixel =
+                (volatile UINT32 *)(UINTN)framebuffer->physical_address +
+                (UINT64)(top + y) * framebuffer->pixels_per_scan_line + left + x;
+            destination_color = *framebuffer_pixel;
+            if (framebuffer->pixel_format == PixelBlueGreenRedReserved8BitPerColor) {
+                red = (destination_color >> 16U) & 0xFFU;
+                green = (destination_color >> 8U) & 0xFFU;
+                blue = destination_color & 0xFFU;
+            }
+            else {
+                red = destination_color & 0xFFU;
+                green = (destination_color >> 8U) & 0xFFU;
+                blue = (destination_color >> 16U) & 0xFFU;
+            }
+
+            red = ((UINT32)source_pixel[0] * alpha + red * (255U - alpha) + 127U) / 255U;
+            green = ((UINT32)source_pixel[1] * alpha + green * (255U - alpha) + 127U) / 255U;
+            blue = ((UINT32)source_pixel[2] * alpha + blue * (255U - alpha) + 127U) / 255U;
+            *framebuffer_pixel = framebuffer_color(
+                framebuffer,
+                (UINT8)red,
+                (UINT8)green,
+                (UINT8)blue);
+        }
     }
 }
 
@@ -459,6 +524,73 @@ VOID ghost_kernel_framebuffer_console_write_byte(UINT8 value)
     }
 }
 
+static UINT8 framebuffer_is_drawable(const GhostBootInfo_t *boot_info)
+{
+    return (boot_info != (VOID *)0 &&
+            (boot_info->flags & GHOST_BOOT_INFO_FLAG_FRAMEBUFFER_VALID) != 0ULL &&
+            boot_info->framebuffer.physical_address != 0ULL &&
+            boot_info->framebuffer.pixels_per_scan_line != 0U &&
+            boot_info->framebuffer.width != 0U &&
+            boot_info->framebuffer.height != 0U &&
+            (boot_info->framebuffer.pixel_format == PixelBlueGreenRedReserved8BitPerColor ||
+             boot_info->framebuffer.pixel_format == PixelRedGreenBlueReserved8BitPerColor))
+        ? 1U
+        : 0U;
+}
+
+static VOID paint_framebuffer_splash(const GhostBootInfo_t *boot_info)
+{
+    const GhostFramebufferInfo_t *framebuffer;
+    UINT32 background;
+    UINT32 logo_size;
+    UINT32 title_scale;
+    UINT32 title_width;
+    UINT32 title_left;
+    UINT32 logo_top;
+
+    if (!framebuffer_is_drawable(boot_info)) {
+        return;
+    }
+
+    framebuffer = &boot_info->framebuffer;
+    background = framebuffer_color(framebuffer, 8U, 14U, 24U);
+    framebuffer_fill_rect(
+        framebuffer,
+        0U,
+        0U,
+        framebuffer->width,
+        framebuffer->height,
+        background);
+    logo_size = (framebuffer->width < framebuffer->height
+        ? framebuffer->width
+        : framebuffer->height) / 3U;
+    if (logo_size > 192U) {
+        logo_size = 192U;
+    }
+    logo_top = (framebuffer->height - logo_size) / 2U;
+    framebuffer_draw_logo(
+        framebuffer,
+        (framebuffer->width - logo_size) / 2U,
+        logo_top,
+        logo_size,
+        logo_size);
+
+    title_scale = framebuffer->width >= 800U ? 2U : 1U;
+    title_width = 12U * 6U * title_scale;
+    title_left = framebuffer->width > title_width
+        ? (framebuffer->width - title_width) / 2U
+        : 0U;
+    if (logo_top + logo_size + 12U + 7U * title_scale <= framebuffer->height) {
+        framebuffer_draw_text(
+            framebuffer,
+            title_left,
+            logo_top + logo_size + 12U,
+            title_scale,
+            framebuffer_color(framebuffer, 235U, 243U, 250U),
+            "GHOST KERNEL");
+    }
+}
+
 static VOID paint_framebuffer(const GhostBootInfo_t *boot_info)
 {
     const GhostFramebufferInfo_t *framebuffer;
@@ -468,14 +600,7 @@ static VOID paint_framebuffer(const GhostBootInfo_t *boot_info)
     UINT32 accent;
     UINT32 scale;
 
-    if (boot_info == (VOID *)0 ||
-        (boot_info->flags & GHOST_BOOT_INFO_FLAG_FRAMEBUFFER_VALID) == 0ULL ||
-        boot_info->framebuffer.physical_address == 0ULL ||
-        boot_info->framebuffer.pixels_per_scan_line == 0U ||
-        boot_info->framebuffer.width == 0U ||
-        boot_info->framebuffer.height == 0U ||
-        (boot_info->framebuffer.pixel_format != PixelBlueGreenRedReserved8BitPerColor &&
-         boot_info->framebuffer.pixel_format != PixelRedGreenBlueReserved8BitPerColor)) {
+    if (!framebuffer_is_drawable(boot_info)) {
         return;
     }
 
@@ -495,7 +620,8 @@ static VOID paint_framebuffer(const GhostBootInfo_t *boot_info)
     scale = (framebuffer->width >= 800U) ? 2U : 1U;
     framebuffer_fill_rect(framebuffer, 0U, 0U, framebuffer->width, 40U, panel);
     framebuffer_fill_rect(framebuffer, 0U, 40U, framebuffer->width, 3U, accent);
-    framebuffer_draw_text(framebuffer, 16U, 10U, scale, title, "GHOST KERNEL TERMINAL");
+    framebuffer_draw_logo(framebuffer, 8U, 4U, 32U, 32U);
+    framebuffer_draw_text(framebuffer, 48U, 10U, scale, title, "GHOST KERNEL TERMINAL");
     framebuffer_console_initialize(framebuffer, background, title, scale, 16U, 48U);
 }
 
@@ -972,6 +1098,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
     ghost_kernel_console_write_ascii("kernel_stage0 higher_half_ok rip=");
     ghost_kernel_console_write_u64_hex(current_instruction_pointer);
     ghost_kernel_console_write_ascii("\r\n");
+    paint_framebuffer_splash(boot_info);
 
     vmm_result = ghost_pmm_rebase_direct_map(vmm_context->direct_map_base);
 

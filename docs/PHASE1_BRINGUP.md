@@ -362,6 +362,16 @@ enables a calibrated 100 Hz local-APIC timer. Other device IRQs remain masked.
 QEMU currently reports `mode=xapic`; x2APIC is selected when CPUID advertises
 support.
 
+The framebuffer shows the supplied ghOSt logo during kernel bring-up and keeps
+a smaller mark in the diagnostic-console header. The compact 64x64 RGBA asset
+is generated from `boot\kernel\stage0\assets\Ghost-New-Modern-02.png` with:
+
+```powershell
+python .\tools\phase1\Convert-ghOStLogoAsset.py
+```
+
+Run the converter after replacing the source image and before rebuilding.
+
 ### Run the serial diagnostic monitor
 
 The QEMU display now shows the diagnostic text monitor and mirrors its output

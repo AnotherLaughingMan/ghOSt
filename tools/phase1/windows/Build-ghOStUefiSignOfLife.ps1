@@ -105,6 +105,9 @@ $includeDirectory = Join-Path $repositoryRoot 'boot\uefi\include'
 $kernelIncludeDirectory = Join-Path $repositoryRoot 'boot\kernel\include'
 $kernelStage0Directory = Join-Path $repositoryRoot 'boot\kernel\stage0'
 $kernelStage0AssemblyPath = Join-Path $kernelStage0Directory 'kernel_stage0.asm'
+$kernelLogoAssemblyPath = Join-Path $kernelStage0Directory 'kernel_logo.asm'
+$kernelLogoAssetDirectory = Join-Path $kernelStage0Directory 'assets'
+$kernelLogoAssetPath = Join-Path $kernelLogoAssetDirectory 'ghost_logo_64x64.rgba'
 $kernelStage0CPath = Join-Path $kernelStage0Directory 'kernel_stage0.c'
 $kernelStage0LinkerScriptPath = Join-Path $kernelStage0Directory 'kernel_stage0.ld'
 $kernelArchitectureDirectory = Join-Path $repositoryRoot 'boot\kernel\arch\x86_64'
@@ -135,6 +138,11 @@ if (-not (Test-Path -LiteralPath $sourceDirectory)) {
 
 if (-not (Test-Path -LiteralPath $kernelStage0AssemblyPath)) {
     throw "Kernel stage0 assembly source not found: $kernelStage0AssemblyPath"
+}
+
+if (-not (Test-Path -LiteralPath $kernelLogoAssemblyPath) -or
+    -not (Test-Path -LiteralPath $kernelLogoAssetPath)) {
+    throw "Kernel logo assembly source or RGBA asset not found under: $kernelLogoAssetDirectory"
 }
 
 if (-not (Test-Path -LiteralPath $kernelStage0CPath)) {
@@ -206,6 +214,7 @@ $kernelPayloadElfPath = Join-Path $binaryDirectory 'kernel.elf'
 $kernelPayloadBinaryPath = Join-Path $binaryDirectory 'kernel.bin'
 $legacyKernelPayloadBinaryPath = Join-Path $binaryDirectory 'kernel-stage0.bin'
 $kernelStage0AssemblyObjectPath = Join-Path $objectDirectory 'kernel_stage0_asm.o'
+$kernelLogoAssemblyObjectPath = Join-Path $objectDirectory 'kernel_logo.o'
 $kernelStage0CObjectPath = Join-Path $objectDirectory 'kernel_stage0_c.o'
 $kernelInterruptsAssemblyObjectPath = Join-Path $objectDirectory 'kernel_interrupts_asm.o'
 $kernelVmmAssemblyObjectPath = Join-Path $objectDirectory 'kernel_vmm_asm.o'
@@ -249,6 +258,15 @@ $stage0AssemblyArgs = @(
 )
 
 Invoke-CheckedNativeCommand -ExecutablePath $nasmPath -Arguments $stage0AssemblyArgs
+
+$kernelLogoAssemblyArgs = @(
+    '-f', 'elf64',
+    ('-I' + $kernelLogoAssetDirectory + '\'),
+    $kernelLogoAssemblyPath,
+    '-o', $kernelLogoAssemblyObjectPath
+)
+
+Invoke-CheckedNativeCommand -ExecutablePath $nasmPath -Arguments $kernelLogoAssemblyArgs
 
 $stage0CompileArgs = @(
     '--target=x86_64-unknown-none-elf',
@@ -458,6 +476,7 @@ $stage0LinkArgs = @(
     '--gc-sections',
     '-o', $kernelPayloadElfPath,
     $kernelStage0AssemblyObjectPath,
+    $kernelLogoAssemblyObjectPath,
     $kernelStage0CObjectPath,
     $ghostPmmCObjectPath,
     $kernelHeapCObjectPath,
