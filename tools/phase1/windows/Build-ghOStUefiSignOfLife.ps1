@@ -11,6 +11,8 @@ param(
 
     [switch]$TestPageFaultHandler,
 
+    [switch]$TestStackGuardHandler,
+
     [switch]$TestWriteProtectHandler,
 
     [switch]$TestExecuteProtectHandler,
@@ -27,6 +29,7 @@ foreach ($testMode in @(
     $TestExceptionHandlers,
     $TestGeneralProtectionHandler,
     $TestPageFaultHandler,
+    $TestStackGuardHandler,
     $TestWriteProtectHandler,
     $TestExecuteProtectHandler,
     $TestHeapExhaustion
@@ -276,6 +279,10 @@ if ($TestGeneralProtectionHandler) {
 
 if ($TestPageFaultHandler) {
     $stage0CompileArgs += '-DGHOST_TEST_PAGE_FAULT_HANDLER=1'
+}
+
+if ($TestStackGuardHandler) {
+    $stage0CompileArgs += '-DGHOST_TEST_STACK_GUARD_HANDLER=1'
 }
 
 if ($TestWriteProtectHandler) {

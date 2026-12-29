@@ -983,7 +983,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
     }
 
     ghost_interrupts_relocate_to_high(
-        ghost_vmm_physical_to_direct(vmm_context, boot_info->kernel_stack.top_address));
+        GHOST_VMM_KERNEL_STACK_BASE + boot_info->kernel_stack.size_bytes);
     vmm_result = ghost_vmm_drop_identity_map(boot_info);
 
     if (vmm_result != GHOST_VMM_SUCCESS) {
@@ -994,6 +994,13 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
     }
 
     ghost_kernel_console_write_ascii("kernel_stage0 identity_map_removed\r\n");
+    ghost_kernel_console_write_ascii("kernel_stage0 stack_guard_ready guard_page=");
+    ghost_kernel_console_write_u64_hex(
+        GHOST_VMM_KERNEL_STACK_BASE - GHOST_VMM_PAGE_SIZE);
+    ghost_kernel_console_write_ascii(" stack_top=");
+    ghost_kernel_console_write_u64_hex(
+        GHOST_VMM_KERNEL_STACK_BASE + boot_info->kernel_stack.size_bytes);
+    ghost_kernel_console_write_ascii("\r\n");
 
 #if defined(GHOST_TEST_WRITE_PROTECT_HANDLER)
     __asm__ volatile("lea kernel_stage0_higher_half_main(%%rip), %0" : "=r"(write_protect_test_address));
@@ -1026,6 +1033,11 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
     ((VOID (*)(VOID))(UINTN)nx_test_direct_address)();
     ghost_kernel_console_write_ascii("kernel_stage0 nx_test_returned\r\n");
     halt_forever();
+#elif defined(GHOST_TEST_STACK_GUARD_HANDLER)
+    ghost_kernel_console_write_ascii("kernel_stage0 stack_guard_test_trigger\r\n");
+    *(volatile UINT8 *)(UINTN)(GHOST_VMM_KERNEL_STACK_BASE - GHOST_VMM_PAGE_SIZE) = 0xA5U;
+    ghost_kernel_console_write_ascii("kernel_stage0 stack_guard_test_failed\r\n");
+    halt_forever();
 #elif defined(GHOST_TEST_PAGE_FAULT_HANDLER)
     ghost_kernel_console_write_ascii("kernel_stage0 exception_test_trigger vector=14\r\n");
     __asm__ volatile(
@@ -1056,7 +1068,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
 
     vmm_result = ghost_vmm_map_page(
         vmm_context,
-        0xFFFF900000000000ULL,
+        0xFFFF900000100000ULL,
         physical_page,
         GHOST_VMM_FLAG_PRESENT |
             GHOST_VMM_FLAG_WRITABLE |
@@ -1070,7 +1082,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
         halt_forever();
     }
 
-    virtual_page = (volatile UINT64 *)(UINTN)0xFFFF900000000000ULL;
+    virtual_page = (volatile UINT64 *)(UINTN)0xFFFF900000100000ULL;
     direct_page = (volatile UINT64 *)(UINTN)ghost_vmm_physical_to_direct(vmm_context, physical_page);
     test_value = 0x47484F5354564D4DULL;
     *virtual_page = test_value;
@@ -1078,7 +1090,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
     if (direct_page == (VOID *)0 || *direct_page != test_value) {
         vmm_result = ghost_vmm_unmap_page(
             vmm_context,
-            0xFFFF900000000000ULL,
+            0xFFFF900000100000ULL,
             &unmapped_physical_page);
 
         if (vmm_result == GHOST_VMM_SUCCESS && unmapped_physical_page == physical_page) {
@@ -1091,7 +1103,7 @@ VOID kernel_stage0_higher_half_main(const GhostBootInfo_t *boot_info)
 
     vmm_result = ghost_vmm_unmap_page(
         vmm_context,
-        0xFFFF900000000000ULL,
+        0xFFFF900000100000ULL,
         &unmapped_physical_page);
 
     if (vmm_result != GHOST_VMM_SUCCESS || unmapped_physical_page != physical_page) {
@@ -1346,9 +1358,7 @@ VOID kernel_stage0_main(const GhostBootInfo_t *boot_info)
     boot_info_virtual_address = ghost_vmm_physical_to_direct(
         vmm_context,
         (UINT64)(UINTN)boot_info);
-    high_stack_top = ghost_vmm_physical_to_direct(
-        vmm_context,
-        boot_info->kernel_stack.top_address);
+    high_stack_top = GHOST_VMM_KERNEL_STACK_BASE + boot_info->kernel_stack.size_bytes;
 
     if (boot_info_virtual_address == 0ULL || high_stack_top == 0ULL) {
         ghost_kernel_console_write_ascii("kernel_stage0 vmm_handoff_mapping_invalid\r\n");

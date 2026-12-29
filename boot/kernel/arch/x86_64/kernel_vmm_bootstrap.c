@@ -427,6 +427,51 @@ static UINT32 map_kernel_alias(UINT64 root_physical_address)
     return GHOST_VMM_SUCCESS;
 }
 
+static UINT32 map_kernel_stack(
+    UINT64 root_physical_address,
+    const GhostBootInfo_t *boot_info)
+{
+    UINT64 physical_base;
+    UINT64 stack_size;
+    UINT64 offset;
+    UINT32 status;
+
+    if (root_physical_address == 0ULL || boot_info == (VOID *)0) {
+        return GHOST_VMM_ERROR_INVALID;
+    }
+
+    physical_base = boot_info->kernel_stack.physical_address;
+    stack_size = boot_info->kernel_stack.size_bytes;
+
+    if (physical_base == 0ULL ||
+        (physical_base & GHOST_VMM_PAGE_OFFSET_MASK) != 0ULL ||
+        stack_size == 0ULL ||
+        (stack_size & GHOST_VMM_PAGE_OFFSET_MASK) != 0ULL ||
+        physical_base > ~0ULL - stack_size ||
+        boot_info->kernel_stack.top_address != physical_base + stack_size ||
+        GHOST_VMM_KERNEL_STACK_BASE < GHOST_VMM_PAGE_SIZE ||
+        (GHOST_VMM_KERNEL_STACK_BASE & GHOST_VMM_PAGE_OFFSET_MASK) != 0ULL ||
+        GHOST_VMM_KERNEL_STACK_BASE > ~0ULL - stack_size) {
+        return GHOST_VMM_ERROR_INVALID;
+    }
+
+    for (offset = 0ULL; offset < stack_size; offset += GHOST_VMM_PAGE_SIZE) {
+        status = ghost_vmm_map_page_in_root(
+            root_physical_address,
+            GHOST_VMM_KERNEL_STACK_BASE + offset,
+            physical_base + offset,
+            GHOST_VMM_FLAG_PRESENT |
+                GHOST_VMM_FLAG_WRITABLE |
+                GHOST_VMM_FLAG_NO_EXECUTE);
+
+        if (status != GHOST_VMM_SUCCESS) {
+            return status;
+        }
+    }
+
+    return GHOST_VMM_SUCCESS;
+}
+
 UINT32 ghost_vmm_initialize(const GhostBootInfo_t *boot_info)
 {
     UINT64 cr4;
@@ -508,6 +553,12 @@ UINT32 ghost_vmm_initialize(const GhostBootInfo_t *boot_info)
         return status;
     }
 
+    status = map_kernel_stack(root_physical_address, boot_info);
+
+    if (status != GHOST_VMM_SUCCESS) {
+        return status;
+    }
+
     g_ghost_vmm_context.root_physical_address = root_physical_address;
     g_ghost_vmm_context.page_table_virtual_base = GHOST_VMM_DIRECT_MAP_BASE;
     return GHOST_VMM_SUCCESS;
@@ -545,6 +596,12 @@ UINT32 ghost_vmm_drop_identity_map(const GhostBootInfo_t *boot_info)
     }
 
     status = map_kernel_alias(new_root_physical_address);
+
+    if (status != GHOST_VMM_SUCCESS) {
+        return status;
+    }
+
+    status = map_kernel_stack(new_root_physical_address, boot_info);
 
     if (status != GHOST_VMM_SUCCESS) {
         return status;

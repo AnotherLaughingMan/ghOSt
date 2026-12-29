@@ -126,6 +126,7 @@ kernel_stage0 vmm_ready root=0x<addr> kernel_virtual=0xFFFFFFFF80000000 direct_m
 kernel_stage0 higher_half_switch
 kernel_stage0 higher_half_ok rip=0xFFFFFFFF8...
 kernel_stage0 identity_map_removed
+kernel_stage0 stack_guard_ready guard_page=0xFFFF900000000000 stack_top=0xFFFF900000011000
 kernel_stage0 vmm_map_unmap_ok
 kernel_stage0 pci_dma_quiesced buses=<N> functions=<N> bus_masters_cleared=<N>
 kernel_stage0 usb_xhci_unavailable status=2
@@ -318,6 +319,7 @@ kernel_stage0 vmm_ready root=0x<addr> kernel_virtual=0xFFFFFFFF80000000 direct_m
 kernel_stage0 higher_half_switch
 kernel_stage0 higher_half_ok rip=0xFFFFFFFF8...
 kernel_stage0 identity_map_removed
+kernel_stage0 stack_guard_ready guard_page=0xFFFF900000000000 stack_top=0xFFFF900000011000
 kernel_stage0 vmm_map_unmap_ok
 kernel_stage0 pmm_after_vmm pages_free=<N>
 kernel_stage0 framebuffer_ok
@@ -332,6 +334,24 @@ ghOSt>
 `pages_usable` because the bitmap occupies a few pages of EfiConventionalMemory
 and physical page zero is reserved. The bitmap base must be nonzero because
 zero is the PMM's allocation-failure sentinel.
+
+### Verify the runtime stack guard
+
+Build and boot the intentional guard-page fault test:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-stack-guard `
+    -TestStackGuardHandler
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug-stack-guard\esp `
+    -NoGraphic
+```
+
+The serial output should report `kernel_stage0 stack_guard_ready`, then the
+intentional test should fault with `vector=14` and `cr2=0xFFFF900000000000`.
+The kernel stack is mapped at `0xFFFF900000001000`; the preceding page is left
+unmapped. Close QEMU after the test halts.
 
 The kernel writes diagnostics to both QEMU debugcon and COM1 (115200 8N1), and
 uses APIC-routed COM1 IRQ4 for monitor input when available, with a polled
@@ -385,6 +405,24 @@ frees the blocks and returns the extra arenas to the PMM. This is a temporary
 kernel diagnostic monitor, not the planned user-mode shell. When APIC
 initialization succeeds, `ticks` reports the calibrated 100 Hz local-APIC
 timer count.
+
+### Verify the runtime stack guard
+
+Build and boot the intentional guard-page fault test:
+
+```powershell
+pwsh -File .\tools\phase1\windows\Build-ghOStUefiSignOfLife.ps1 `
+    -Configuration debug-stack-guard `
+    -TestStackGuardHandler
+pwsh -File .\tools\phase0\windows\Start-ghOStQemu.ps1 `
+    -EspDirectoryPath .\out\phase1\uefi-sign-of-life\debug-stack-guard\esp `
+    -NoGraphic
+```
+
+Expect `kernel_stage0 stack_guard_ready`, followed by a test page fault with
+`vector=14` and `cr2=0xFFFF900000000000`. The active stack starts at
+`0xFFFF900000001000`; the preceding page is intentionally unmapped. Close QEMU
+after the expected fault halts the test kernel.
 
 ### xHCI controller discovery smoke test
 
@@ -701,7 +739,7 @@ handlers for CPU exception vectors 0–31, and routes exception diagnostics and
 ordinary boot logs to COM1 as well as debugcon. Vector 8 uses a dedicated IST
 stack. The first VMM installs 4-level page tables, maps RAM with 2 MiB pages
 where aligned and 4 KiB pages at edges, installs a 4 KiB higher-half kernel
-alias, switches to that alias with a direct-mapped stack, rebases PMM and
+alias, switches to that alias on a guarded stack mapping, rebases PMM and
 descriptor-table pointers, removes RAM identity mappings, and explicitly maps
 framebuffer MMIO. It verifies a live 4 KiB map/unmap operation and post-switch
 exception reporting. NX is required; kernel text is RX, rodata is R/NX, and
@@ -710,16 +748,16 @@ revision 2; the kernel validates MADT and enables a calibrated 100 Hz
 LAPIC/x2APIC timer plus COM1 IRQ4. The 8259 PIC and all other IOAPIC device
 inputs remain masked.
 
-The next follow-on work is to complete the protection boundary and route
-external interrupts:
+The runtime kernel stack now has a tested guard page; the existing VMM maps
+kernel text RX, rodata R/NX, and mutable sections RW/NX. Remaining hardening
+includes stack canaries, user-copy validation, and SMEP/SMAP/UMIP where
+supported. The next implementation milestone is external interrupt routing:
 
-1. **Kernel hardening** — add stack guard pages and transition-time read-only
-   protection for immutable kernel data.
-2. **External interrupt routing** — add keyboard/storage/device routes,
+1. **External interrupt routing** — add keyboard/storage/device routes,
    implement remaining IRQ handlers and IPIs, and keep legacy PIC inputs masked.
-3. **User-mode foundation** — define the process/thread, syscall, and IPC
+2. **User-mode foundation** — define the process/thread, syscall, and IPC
    contracts needed to move the rescue shell out of the kernel monitor.
-4. **Rescue storage and shell** — add GPT/FAT access, a minimal user runtime,
+3. **Rescue storage and shell** — add GPT/FAT access, a minimal user runtime,
    command execution, and filesystem navigation.
 
 See `docs/DEVELOPMENT_BIBLE.md` Section 17.3 for the full Phase 2 task table.

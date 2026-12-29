@@ -37,6 +37,7 @@ See the [Development Bible](docs/DEVELOPMENT_BIBLE.md) Section 16 for the full v
 - AMD-Vi coalesces QEMU's compatible IVHD type 0x10/0x11 descriptors; unsupported entry forms fail closed.
 - xHCI now maps rings, contexts, and the keyboard report buffer through the IOMMU, resets a connected root port, enables/address a slot, and configures HID boot protocol. Fixed an off-by-one Input Context endpoint index that left the keyboard ring unconfigured; QEMU now completes HID report transfers into the serial monitor.
 - The kernel clears stale UEFI pixels and draws an interactive framebuffer text monitor, mirroring the serial prompt and command output in QEMU.
+- The runtime kernel stack now uses a dedicated high-half mapping with an unmapped lower guard page; a QEMU fault test verifies the guard traps.
 
 #### Changed
 

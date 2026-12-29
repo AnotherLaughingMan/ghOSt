@@ -762,6 +762,12 @@ without a serial device; this issue remains open.
 
 **Description:** Define and implement the minimum kernel hardening baseline: NX/XD, W^X, centralized user-copy validation, stack canaries, guard pages, read-only kernel data after init, and hardware features such as SMEP/SMAP/UMIP when supported. Decide which mitigations are mandatory in debug, Minimal Rescue, and Full Install builds. See Bible Section 10.6 and Appendix C, item 12.
 
+**Current progress:** NX/W^X mappings are active. The runtime kernel stack now uses
+a dedicated high-half alias with an unmapped lower guard page. QEMU normal boot
+passes on that stack, and the `debug-stack-guard` test confirms a page fault at
+the guard address. Stack canaries, SMEP/SMAP/UMIP, and centralized user-copy
+validation remain open.
+
 ---
 
 ### ISS-0034: Design local parental controls and child-account policy
